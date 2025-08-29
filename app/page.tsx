@@ -264,13 +264,28 @@ export default function Home() {
                   setFinalTokens(prev => [...prev, processedToken])
                   // Add translated text to buffer based on configured translation mode
                   const tokenLang = token.language
-                  const shouldQueue = translationMode === 'two_way'
-                    ? (tokenLang && tokenLang !== languageA)
-                    : (tokenLang && tokenLang === targetLanguage)
+                  let shouldQueue = false
+                  let ttsLanguage = tokenLang
+                  
+                  if (translationMode === 'two_way') {
+                    // In two-way mode, if someone speaks languageA, TTS should be in languageB and vice versa
+                    if (tokenLang === languageA) {
+                      shouldQueue = true
+                      ttsLanguage = languageB
+                    } else if (tokenLang === languageB) {
+                      shouldQueue = true
+                      ttsLanguage = languageA
+                    }
+                  } else {
+                    // In one-way mode, only queue if the detected language matches target language
+                    shouldQueue = tokenLang && tokenLang === targetLanguage
+                    ttsLanguage = tokenLang
+                  }
+                  
                   if (shouldQueue && tokenLang) {
-                    const bufferKey = `${token.speaker || 'unknown'}_${tokenLang}`
-                    console.log(`FINAL_TOKEN: "${token.text}" -> ${bufferKey}`)
-                    accumulateTranslation(bufferKey, token.text, tokenLang)
+                    const bufferKey = `${token.speaker || 'unknown'}_${ttsLanguage}`
+                    console.log(`FINAL_TOKEN: "${token.text}" (${tokenLang}) -> TTS in ${ttsLanguage} -> ${bufferKey}`)
+                    accumulateTranslation(bufferKey, token.text, ttsLanguage)
                   }
                 } else {
                  newNonFinalTokens.push(processedToken)

@@ -278,23 +278,23 @@ export default function Home() {
                       return acc
                     }, {})
                     
-                    const hasEnglish = (langCounts['en'] || 0) > 0
-                    const hasHindi = (langCounts['hi'] || 0) > 0
+                    const hasLanguageA = (langCounts[languageA] || 0) > 0
+                    const hasLanguageB = (langCounts[languageB] || 0) > 0
                     
                     // If we have both languages, determine which one has more tokens (likely original speech)
                     // and only queue the other language (translation)
-                    if (hasEnglish && hasHindi) {
-                      const englishCount = langCounts['en'] || 0
-                      const hindiCount = langCounts['hi'] || 0
+                    if (hasLanguageA && hasLanguageB) {
+                      const languageACount = langCounts[languageA] || 0
+                      const languageBCount = langCounts[languageB] || 0
                       
-                      if (englishCount > hindiCount) {
-                        // More English tokens = English was spoken, queue Hindi TTS
-                        shouldQueue = tokenLang === 'hi'
-                        ttsLanguage = 'hi'
+                      if (languageACount > languageBCount) {
+                        // More Language A tokens = Language A was spoken, queue Language B TTS
+                        shouldQueue = tokenLang === languageB
+                        ttsLanguage = languageB
                       } else {
-                        // More Hindi tokens = Hindi was spoken, queue English TTS  
-                        shouldQueue = tokenLang === 'en'
-                        ttsLanguage = 'en'
+                        // More Language B tokens = Language B was spoken, queue Language A TTS  
+                        shouldQueue = tokenLang === languageA
+                        ttsLanguage = languageA
                       }
                     } else {
                       // Only one language present, use original logic

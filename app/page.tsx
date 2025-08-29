@@ -268,16 +268,13 @@ export default function Home() {
                   let ttsLanguage = tokenLang
                   
                   if (translationMode === 'two_way') {
-                    // In two-way mode, if someone speaks languageA, TTS should be in languageB and vice versa
-                    if (tokenLang === languageA) {
-                      shouldQueue = true
-                      ttsLanguage = languageB
-                    } else if (tokenLang === languageB) {
-                      shouldQueue = true
-                      ttsLanguage = languageA
-                    }
+                    // In two-way mode, only queue translated text for TTS
+                    // Original logic: only queue when language != languageA 
+                    // This assumes languageA is the "primary" language and everything else is translation
+                    shouldQueue = tokenLang && tokenLang !== languageA
+                    ttsLanguage = tokenLang
                   } else {
-                    // In one-way mode, only queue if the detected language matches target language
+                    // In one-way mode, only queue if the detected language matches target language  
                     shouldQueue = tokenLang && tokenLang === targetLanguage
                     ttsLanguage = tokenLang
                   }

@@ -268,11 +268,10 @@ export default function Home() {
                   let ttsLanguage = tokenLang
                   
                   if (translationMode === 'two_way') {
-                    // In two-way mode, only queue translated text for TTS
-                    // Original logic: only queue when language != languageA 
-                    // This assumes languageA is the "primary" language and everything else is translation
+                    // Original logic with enhanced debugging
                     shouldQueue = tokenLang && tokenLang !== languageA
                     ttsLanguage = tokenLang
+                    console.log(`TTS DECISION: tokenLang="${tokenLang}", languageA="${languageA}", languageB="${languageB}", shouldQueue=${shouldQueue}`)
                   } else {
                     // In one-way mode, only queue if the detected language matches target language  
                     shouldQueue = tokenLang && tokenLang === targetLanguage

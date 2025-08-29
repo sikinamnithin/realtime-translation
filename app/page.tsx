@@ -268,14 +268,15 @@ export default function Home() {
                   let ttsLanguage = tokenLang
                   
                   if (translationMode === 'two_way') {
-                    // Only queue the original language, not the translation
-                    // The original is what was actually spoken, the translation is what we want TTS for
-                    shouldQueue = tokenLang && tokenLang !== languageA
-                    ttsLanguage = tokenLang
-                    // Only log when we queue something
-                    if (shouldQueue) {
-                      console.log(`QUEUEING TTS: "${token.text}" detected as ${tokenLang} (translation)`)
+                    // Simple logic: if detected language is A -> produce B TTS, if detected language is B -> produce A TTS
+                    if (tokenLang === languageA) {
+                      shouldQueue = true
+                      ttsLanguage = languageB  // Detected A -> TTS in B
+                    } else if (tokenLang === languageB) {
+                      shouldQueue = true  
+                      ttsLanguage = languageA  // Detected B -> TTS in A
                     }
+                    console.log(`TTS DECISION: tokenLang="${tokenLang}", shouldQueue=${shouldQueue}, ttsLanguage=${ttsLanguage}`)
                   } else {
                     // In one-way mode, only queue if the detected language matches target language  
                     shouldQueue = tokenLang && tokenLang === targetLanguage
@@ -284,7 +285,7 @@ export default function Home() {
                   
                   if (shouldQueue && tokenLang) {
                     const bufferKey = `${token.speaker || 'unknown'}_${ttsLanguage}`
-                    // Remove this log
+                    console.log(`FINAL_TOKEN: "${token.text}" (${tokenLang}) -> TTS in ${ttsLanguage} -> ${bufferKey}`)
                     accumulateTranslation(bufferKey, token.text, ttsLanguage)
                   }
                 } else {

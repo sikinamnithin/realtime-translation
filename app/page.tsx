@@ -268,41 +268,10 @@ export default function Home() {
                   let ttsLanguage = tokenLang
                   
                   if (translationMode === 'two_way') {
-                    // New approach: Track what we've seen in this message batch
-                    // If we see both languages in the same batch, only queue the "other" language
-                    
-                    // Count tokens by language in this batch to determine what was originally spoken
-                    const tokensInBatch = (response.tokens || []).filter(t => t.is_final && t.text)
-                    const langCounts = tokensInBatch.reduce((acc: Record<string, number>, t: any) => {
-                      acc[t.language || 'unknown'] = (acc[t.language || 'unknown'] || 0) + 1
-                      return acc
-                    }, {})
-                    
-                    const hasLanguageA = (langCounts[languageA] || 0) > 0
-                    const hasLanguageB = (langCounts[languageB] || 0) > 0
-                    
-                    // If we have both languages, determine which one has more tokens (likely original speech)
-                    // and only queue the other language (translation)
-                    if (hasLanguageA && hasLanguageB) {
-                      const languageACount = langCounts[languageA] || 0
-                      const languageBCount = langCounts[languageB] || 0
-                      
-                      if (languageACount > languageBCount) {
-                        // More Language A tokens = Language A was spoken, queue Language B TTS
-                        shouldQueue = tokenLang === languageB
-                        ttsLanguage = languageB
-                      } else {
-                        // More Language B tokens = Language B was spoken, queue Language A TTS  
-                        shouldQueue = tokenLang === languageA
-                        ttsLanguage = languageA
-                      }
-                    } else {
-                      // Only one language present, use original logic
-                      shouldQueue = tokenLang && tokenLang !== languageA
-                      ttsLanguage = tokenLang
-                    }
-                    
-                    console.log(`TTS DECISION: tokenLang="${tokenLang}", langCounts=${JSON.stringify(langCounts)}, shouldQueue=${shouldQueue}, ttsLanguage=${ttsLanguage}`)
+                    // Flip the original logic: queue Language A instead of Language B
+                    shouldQueue = tokenLang && tokenLang === languageA
+                    ttsLanguage = tokenLang
+                    console.log(`TTS DECISION: tokenLang="${tokenLang}", languageA="${languageA}", shouldQueue=${shouldQueue}`)
                   } else {
                     // In one-way mode, only queue if the detected language matches target language  
                     shouldQueue = tokenLang && tokenLang === targetLanguage

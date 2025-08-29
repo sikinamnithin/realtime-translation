@@ -19,7 +19,7 @@ export default function Home() {
   const [nonFinalTokens, setNonFinalTokens] = useState<Token[]>([])
   const [error, setError] = useState<string>('')
   const [status, setStatus] = useState<string>('Ready to start')
-  const [isTTSEnabled, setIsTTSEnabled] = useState(false)
+  const [isTTSEnabled, setIsTTSEnabled] = useState(true)
   const [isPlayingTTS, setIsPlayingTTS] = useState(false)
   const [ttsQueue, setTtsQueue] = useState<string[]>([])
   const [isPausedForTTS, setIsPausedForTTS] = useState(false)
@@ -33,6 +33,7 @@ export default function Home() {
   const [languageB, setLanguageB] = useState<string>('es')
   const [sourceLanguages, setSourceLanguages] = useState<string>('en')
   const [targetLanguage, setTargetLanguage] = useState<string>('es')
+  const [lastTokenTime, setLastTokenTime] = useState<number>(0)
   
   // State to accumulate complete translations by speaker and language
   const [translationBuffer, setTranslationBuffer] = useState<{[key: string]: string}>({})
@@ -53,6 +54,7 @@ export default function Home() {
   const endDelayTimerRef = useRef<number | null>(null)
   const currentAudioRef = useRef<HTMLAudioElement | null>(null)
   const recordedChunksRef = useRef<Blob[]>([])
+  const silenceTimeoutRef = useRef<number | null>(null)
   
   
   // Ref to track when audio was sent
@@ -159,6 +161,7 @@ export default function Home() {
       }
       // start session media recorder
       const newId = `${Date.now()}`
+      console.log(`Starting new recording session: ${newId}`)
       setSessionId(newId)
       setSessionHasMp3(false)
       setSessionSavedPath(null)
@@ -203,6 +206,7 @@ export default function Home() {
       ws.onmessage = (event) => {
         try {
           const response = JSON.parse(event.data)
+          console.log(`WS_MSG: ${response.tokens?.length || 0} tokens`)
           
           if (response.error_code) {
             setError(`Error: ${response.error_code} - ${response.error_message}`)
@@ -220,6 +224,7 @@ export default function Home() {
                messageHasText = true
                // Calculate latency when we receive any token
                const currentTime = Date.now()
+               setLastTokenTime(currentTime)
                const audioLatency = currentTime - lastAudioSentTime.current
                
                // Update latency (average of last few measurements)
@@ -240,6 +245,7 @@ export default function Home() {
                // Create a properly typed token with all properties
               // Special handling for endpoint token
               if (token.text === '<end>' && token.is_final) {
+                console.log(`TTS: ENDPOINT TOKEN DETECTED - speaker: ${token.speaker}`)
                 encounteredEndpoint = true
                 endpointSpeaker = token.speaker
                 continue
@@ -263,6 +269,7 @@ export default function Home() {
                     : (tokenLang && tokenLang === targetLanguage)
                   if (shouldQueue && tokenLang) {
                     const bufferKey = `${token.speaker || 'unknown'}_${tokenLang}`
+                    console.log(`FINAL_TOKEN: "${token.text}" -> ${bufferKey}`)
                     accumulateTranslation(bufferKey, token.text, tokenLang)
                   }
                 } else {
@@ -272,18 +279,6 @@ export default function Home() {
            }
           
           setNonFinalTokens(newNonFinalTokens)
-          // If endpoint was detected for a speaker, start delay then pause+flush
-          if (encounteredEndpoint && isRecording && !isPausedForTTS) {
-            if (endDelayTimerRef.current !== null) {
-              clearTimeout(endDelayTimerRef.current)
-              endDelayTimerRef.current = null
-            }
-            endDelayTimerRef.current = window.setTimeout(() => {
-              endDelayTimerRef.current = null
-              pauseMicrophone()
-              flushSpeakerTranslationsToQueue(endpointSpeaker)
-            }, endDelayMs)
-          }
           // Cancel pending end-delay if new text arrives before it fires
           if (messageHasText && endDelayTimerRef.current !== null) {
             clearTimeout(endDelayTimerRef.current)
@@ -317,10 +312,14 @@ export default function Home() {
 
   const resetSession = () => {
     try {
-      // Cancel end-delay timer
+      // Cancel timers
       if (endDelayTimerRef.current !== null) {
         clearTimeout(endDelayTimerRef.current)
         endDelayTimerRef.current = null
+      }
+      if (silenceTimeoutRef.current !== null) {
+        clearTimeout(silenceTimeoutRef.current)
+        silenceTimeoutRef.current = null
       }
       // Stop any playing TTS
       if (currentAudioRef.current) {
@@ -375,15 +374,23 @@ export default function Home() {
       let mimeType = ''
       if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) mimeType = 'audio/webm;codecs=opus'
       else if (MediaRecorder.isTypeSupported('audio/webm')) mimeType = 'audio/webm'
+      console.log(`MediaRecorder mime type: ${mimeType || 'default'}`)
       const mr = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
       mediaRecorderRef.current = mr
+      console.log('MediaRecorder created and starting...')
       mr.ondataavailable = (e: BlobEvent) => {
-        if (e.data && e.data.size > 0) recordedChunksRef.current.push(e.data)
+        if (e.data && e.data.size > 0) {
+          recordedChunksRef.current.push(e.data)
+          console.log(`Recorded chunk: ${e.data.size} bytes (total chunks: ${recordedChunksRef.current.length})`)
+        }
       }
       mr.onstop = async () => {
+        console.log('MediaRecorder stopped - processing recorded audio')
         try {
           if (recordedChunksRef.current.length > 0) {
+            console.log(`Processing ${recordedChunksRef.current.length} recorded chunks`)
             const blob = new Blob(recordedChunksRef.current, { type: mimeType || 'audio/webm' })
+            console.log(`Created blob with size: ${blob.size} bytes, type: ${blob.type}`)
             const url = URL.createObjectURL(blob)
             setSessionAudioUrl((prev) => {
               if (prev) try { URL.revokeObjectURL(prev) } catch {}
@@ -393,6 +400,7 @@ export default function Home() {
             try {
               const ab = await blob.arrayBuffer()
               const id = sessionId || `${Date.now()}`
+              console.log(`Uploading audio to session: ${id}, size: ${ab.byteLength} bytes`)
               const resp = await fetch(`/api/session/upload?sessionId=${id}&format=mp3`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/octet-stream' },
@@ -400,15 +408,29 @@ export default function Home() {
               })
               if (resp.ok) {
                 const data = await resp.json()
+                console.log('Upload successful:', data)
                 setSessionSavedPath(data.mp3Path || data.webmPath || null)
                 setSessionHasMp3(Boolean(data.mp3Path))
+                console.log(`Session has MP3: ${Boolean(data.mp3Path)}`)
+              } else {
+                console.error(`Upload failed with status: ${resp.status}`)
+                const errorText = await resp.text()
+                console.error(`Upload error response: ${errorText}`)
               }
-            } catch {}
+            } catch (uploadError) {
+              console.error('Error during upload:', uploadError)
+            }
+          } else {
+            console.log('No recorded chunks to process')
           }
-        } catch {}
+        } catch (error) {
+          console.error('Error in MediaRecorder onstop handler:', error)
+        }
       }
       mr.start(1000) // collect chunks every second
+      console.log('MediaRecorder started with 1000ms chunk interval')
     } catch (e) {
+      console.error('Error starting MediaRecorder:', e)
       // ignore media recorder errors; transcript still works
     }
   }
@@ -486,6 +508,10 @@ export default function Home() {
       clearTimeout(endDelayTimerRef.current)
       endDelayTimerRef.current = null
     }
+    if (silenceTimeoutRef.current !== null) {
+      clearTimeout(silenceTimeoutRef.current)
+      silenceTimeoutRef.current = null
+    }
     
     // Process any remaining translations in buffer using ref snapshot to avoid races/duplicates
     const snapshot = { ...translationBufferRef.current }
@@ -515,99 +541,171 @@ export default function Home() {
   }
   
   // Accumulate translations per speaker-language (flush happens on silence timer)
-  const accumulateTranslation = (bufferKey: string, text: string, _language: string) => {
-    if (!isTTSEnabled) return
-    setTranslationBuffer(prev => ({
-      ...prev,
-      [bufferKey]: (prev[bufferKey] || '') + text
-    }))
+  const accumulateTranslation = (bufferKey: string, text: string, language: string) => {
+    console.log(`ACCUMULATE: text="${text}" bufferKey=${bufferKey}`)
+    if (!isTTSEnabled) {
+      return
+    }
+    setTranslationBuffer(prev => {
+      const currentBuffer = prev[bufferKey] || ''
+      const newBuffer = {
+        ...prev,
+        [bufferKey]: currentBuffer + text
+      }
+      console.log(`BUFFER: "${currentBuffer}" + "${text}" = "${newBuffer[bufferKey]}"`)
+      // Keep the ref in sync
+      translationBufferRef.current = newBuffer
+      return newBuffer
+    })
   }
 
   // TTS Functions
   const pauseMicrophone = () => {
+    console.log('TTS: pauseMicrophone called')
     try {
       if (endDelayTimerRef.current !== null) {
+        console.log('TTS: Clearing end delay timer')
         clearTimeout(endDelayTimerRef.current)
         endDelayTimerRef.current = null
       }
       if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+        console.log(`TTS: Pausing MediaRecorder (state: ${mediaRecorderRef.current.state})`)
         try { mediaRecorderRef.current.pause() } catch {}
+      } else {
+        console.log(`TTS: MediaRecorder not paused - ref: ${!!mediaRecorderRef.current}, state: ${mediaRecorderRef.current?.state}`)
       }
       if (processorRef.current) {
+        console.log('TTS: Disconnecting audio processor')
         processorRef.current.disconnect()
+      } else {
+        console.log('TTS: No audio processor to disconnect')
       }
       if (mediaStreamRef.current) {
+        console.log('TTS: Disabling audio tracks')
         mediaStreamRef.current.getAudioTracks().forEach((t) => (t.enabled = false))
+      } else {
+        console.log('TTS: No media stream to disable')
       }
+      console.log('TTS: Setting isPausedForTTS to true')
       setIsPausedForTTS(true)
       setStatus('Paused for TTS playback')
-    } catch {}
+      console.log('TTS: Microphone paused successfully')
+    } catch (error) {
+      console.error('TTS: Error in pauseMicrophone:', error)
+    }
   }
 
   const resumeMicrophone = async () => {
+    console.log('TTS: resumeMicrophone called')
     try {
       if (mediaStreamRef.current) {
+        console.log('TTS: Re-enabling audio tracks')
         mediaStreamRef.current.getAudioTracks().forEach((t) => (t.enabled = true))
+      } else {
+        console.log('TTS: No media stream to re-enable')
       }
       if (audioContextRef.current && sourceNodeRef.current && processorRef.current) {
+        console.log('TTS: Reconnecting audio processing graph')
         // Reconnect the graph if needed
         try {
           sourceNodeRef.current.connect(processorRef.current)
           processorRef.current.connect(audioContextRef.current.destination)
-        } catch {}
+          console.log('TTS: Audio processing graph reconnected')
+        } catch (error) {
+          console.error('TTS: Error reconnecting audio graph:', error)
+        }
+      } else {
+        console.log(`TTS: Audio processing not reconnected - audioContext: ${!!audioContextRef.current}, sourceNode: ${!!sourceNodeRef.current}, processor: ${!!processorRef.current}`)
       }
       if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'paused') {
+        console.log(`TTS: Resuming MediaRecorder (state: ${mediaRecorderRef.current.state})`)
         try { mediaRecorderRef.current.resume() } catch {}
+      } else {
+        console.log(`TTS: MediaRecorder not resumed - ref: ${!!mediaRecorderRef.current}, state: ${mediaRecorderRef.current?.state}`)
       }
+      console.log('TTS: Setting isPausedForTTS to false')
       setIsPausedForTTS(false)
       setStatus('Recording... Speak now!')
-    } catch {}
+      console.log('TTS: Microphone resumed successfully')
+    } catch (error) {
+      console.error('TTS: Error in resumeMicrophone:', error)
+    }
   }
 
   const speakText = async (text: string, language: string = 'en') => {
-    if (!isTTSEnabled || !text.trim()) return
+    console.log(`TTS: speakText called with text: "${text}", language: ${language}, isTTSEnabled: ${isTTSEnabled}`)
+    if (!isTTSEnabled || !text.trim()) {
+      console.log(`TTS: speakText early return - isTTSEnabled: ${isTTSEnabled}, text.trim(): "${text.trim()}"`)
+      return
+    }
     return new Promise<void>(async (resolve, reject) => {
       try {
+        console.log('TTS: Setting isPlayingTTS to true')
         setIsPlayingTTS(true)
         const voice = language.toLowerCase().startsWith('es') ? 'verse' : 'alloy'
+        console.log(`TTS: Selected voice: ${voice} for language: ${language}`)
+        console.log('TTS: Making API request to /api/tts')
         const response = await fetch('/api/tts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text, voice, format: 'mp3' })
         })
+        console.log(`TTS: API response status: ${response.status}, ok: ${response.ok}`)
         if (!response.ok || !response.body) {
-          const text = await response.text().catch(() => '')
-          throw new Error(`TTS API error: ${response.status}${text ? ' - ' + text : ''}`)
+          const errorText = await response.text().catch(() => '')
+          console.error(`TTS: API error - status: ${response.status}, response: ${errorText}`)
+          throw new Error(`TTS API error: ${response.status}${errorText ? ' - ' + errorText : ''}`)
         }
         // Stream into a blob for playback
+        console.log('TTS: Reading response stream')
         const reader = response.body.getReader()
         const chunks: Uint8Array[] = []
+        let chunkCount = 0
         // eslint-disable-next-line no-constant-condition
         while (true) {
           const { done, value } = await reader.read()
           if (done) break
-          if (value) chunks.push(value)
+          if (value) {
+            chunks.push(value)
+            chunkCount++
+            console.log(`TTS: Received chunk ${chunkCount}, size: ${value.length} bytes`)
+          }
         }
+        console.log(`TTS: Finished reading stream, total chunks: ${chunkCount}`)
         const audioBlob = new Blob(chunks, { type: 'audio/mpeg' })
+        console.log(`TTS: Created audio blob, size: ${audioBlob.size} bytes`)
         const audioUrl = URL.createObjectURL(audioBlob)
+        console.log(`TTS: Created audio URL: ${audioUrl}`)
         const audio = new Audio(audioUrl)
         currentAudioRef.current = audio
+        console.log('TTS: Audio element created, setting up event handlers')
         audio.onended = () => {
+          console.log('TTS: Audio playback ended')
           setIsPlayingTTS(false)
           URL.revokeObjectURL(audioUrl)
           if (currentAudioRef.current === audio) currentAudioRef.current = null
           resolve()
         }
         audio.onpause = () => {
+          console.log('TTS: Audio playback paused')
           // Ensure we don't leave paused mic state if the user pauses the audio
           setIsPlayingTTS(false)
           URL.revokeObjectURL(audioUrl)
           if (currentAudioRef.current === audio) currentAudioRef.current = null
           resolve()
         }
+        audio.onerror = (e) => {
+          console.error('TTS: Audio playback error:', e)
+          setIsPlayingTTS(false)
+          URL.revokeObjectURL(audioUrl)
+          if (currentAudioRef.current === audio) currentAudioRef.current = null
+          reject(new Error('Audio playback failed'))
+        }
+        console.log('TTS: Starting audio playback')
         await audio.play()
+        console.log('TTS: Audio.play() completed (started playing)')
       } catch (err) {
-        console.error('TTS Error:', err)
+        console.error('TTS Error in speakText:', err)
         setIsPlayingTTS(false)
         reject(err)
       }
@@ -615,75 +713,135 @@ export default function Home() {
   }
 
   const addToTTSQueue = (text: string, language: string = 'en') => {
+    const addId = Date.now() + '_' + Math.random().toString(36).substr(2, 9)
+    console.log(`TTS: [${addId}] addToTTSQueue called with text: "${text}", language: ${language}, isTTSEnabled: ${isTTSEnabled}`)
+    console.log(`TTS: [${addId}] Stack trace:`, new Error().stack)
     if (isTTSEnabled && text.trim()) {
-      setTtsQueue(prev => [...prev, `${language}:${text}`])
+      console.log(`TTS: [${addId}] Adding to queue: "${text}" (${language})`)
+      setTtsQueue(prev => {
+        const newQueue = [...prev, `${language}:${text}`]
+        console.log(`TTS: [${addId}] Queue updated, length: ${newQueue.length}`)
+        return newQueue
+      })
+    } else {
+      console.log(`TTS: [${addId}] NOT adding to queue - isTTSEnabled: ${isTTSEnabled}, text.trim(): "${text.trim()}"`)
     }
   }
 
   const flushAllTranslationsToQueue = () => {
-    setTranslationBuffer(prev => {
-      Object.entries(prev).forEach(([key, text]) => {
-        if (!text.trim()) return
-        const language = key.split('_')[1] || 'en'
-        addToTTSQueue(text, language)
-      })
-      return {}
-    })
-    // Immediately clear the ref snapshot as well to avoid double-enqueue on races
+    const callId = Date.now() + '_' + Math.random().toString(36).substr(2, 9)
+    console.log(`TTS: flushAllTranslationsToQueue called - ID: ${callId}`)
+    console.log(`TTS: Stack trace:`, new Error().stack)
+    
+    // Get current buffer and clear it immediately to prevent double-flushing
+    const currentBuffer = { ...translationBufferRef.current }
+    console.log(`TTS: [${callId}] Current buffer before clear:`, currentBuffer)
     translationBufferRef.current = {}
+    console.log(`TTS: [${callId}] Ref cleared, now:`, translationBufferRef.current)
+    
+    // Process the captured buffer outside of setState to avoid race conditions
+    Object.entries(currentBuffer).forEach(([key, text]) => {
+      if (!text.trim()) {
+        console.log(`TTS: [${callId}] Skipping empty text for key: ${key}`)
+        return
+      }
+      const language = key.split('_')[1] || 'en'
+      console.log(`TTS: [${callId}] Flushing to queue - key: ${key}, text: "${text}", language: ${language}`)
+      addToTTSQueue(text, language)
+    })
+    
+    // Clear the state buffer
+    setTranslationBuffer({})
     setLastSentenceEndTime({})
+    console.log(`TTS: [${callId}] flushAllTranslationsToQueue completed`)
   }
 
   const flushSpeakerTranslationsToQueue = (speakerId?: string) => {
+    console.log(`TTS: flushSpeakerTranslationsToQueue called for speakerId: ${speakerId}`)
     setTranslationBuffer(prev => {
+      console.log('TTS: Current translation buffer:', prev)
       const newBuffer: { [key: string]: string } = { ...prev }
       const entries = Object.entries(prev)
+      console.log(`TTS: Processing ${entries.length} buffer entries`)
       for (const [key, text] of entries) {
-        if (!text.trim()) continue
+        if (!text.trim()) {
+          console.log(`TTS: Skipping empty text for key: ${key}`)
+          continue
+        }
         const [keySpeaker, lang] = key.split('_')
+        console.log(`TTS: Checking key: ${key}, keySpeaker: ${keySpeaker}, targetSpeaker: ${speakerId}`)
         if (!speakerId || keySpeaker === (speakerId || 'unknown')) {
+          console.log(`TTS: Flushing speaker translation - key: ${key}, text: "${text}", language: ${lang || 'en'}`)
           addToTTSQueue(text, lang || 'en')
           delete newBuffer[key]
+        } else {
+          console.log(`TTS: Keeping key ${key} (speaker mismatch)`)
         }
       }
       translationBufferRef.current = newBuffer
+      console.log('TTS: Updated buffer:', newBuffer)
       return newBuffer
     })
     setLastSentenceEndTime(prev => {
       const next: { [key: string]: number } = { ...prev }
       if (speakerId) {
         Object.keys(next).forEach(k => {
-          if (k.startsWith(`${speakerId}_`)) delete next[k]
+          if (k.startsWith(`${speakerId}_`)) {
+            console.log(`TTS: Clearing sentence end time for key: ${k}`)
+            delete next[k]
+          }
         })
       } else {
+        console.log('TTS: Clearing all sentence end times')
         return {}
       }
       return next
     })
+    console.log('TTS: flushSpeakerTranslationsToQueue completed')
   }
 
   const processTTSQueue = async () => {
+    const processId = Date.now() + '_' + Math.random().toString(36).substr(2, 9)
+    console.log(`TTS: [${processId}] processTTSQueue called - queue length: ${ttsQueue.length}, isPlayingTTS: ${isPlayingTTS}`)
     if (ttsQueue.length > 0 && !isPlayingTTS) {
       const nextItem = ttsQueue[0]
+      console.log(`TTS: [${processId}] Processing next item: "${nextItem}"`)
       const [language, text] = nextItem.split(':', 2)
+      console.log(`TTS: Extracted language: ${language}, text: "${text}"`)
       
-      setTtsQueue(prev => prev.slice(1))
-      if (!isPausedForTTS) pauseMicrophone()
+      setTtsQueue(prev => {
+        const newQueue = prev.slice(1)
+        console.log(`TTS: Queue after removal, length: ${newQueue.length}`)
+        return newQueue
+      })
+      if (!isPausedForTTS) {
+        console.log('TTS: Pausing microphone for TTS playback')
+        pauseMicrophone()
+      } else {
+        console.log('TTS: Microphone already paused')
+      }
       // Prevent any pending end-delay from also triggering a flush during stop
       if (endDelayTimerRef.current !== null) {
+        console.log('TTS: Clearing end delay timer')
         clearTimeout(endDelayTimerRef.current)
         endDelayTimerRef.current = null
       }
       try {
+        console.log(`TTS: About to speak text: "${text}" in language: ${language}`)
         await speakText(text, language)
+        console.log('TTS: speakText completed successfully')
       } finally {
+        console.log('TTS: Resuming microphone after TTS playback')
         await resumeMicrophone()
       }
+    } else {
     }
   }
 
   // Process TTS queue when it changes
   useEffect(() => {
+    const effectId = Date.now() + '_' + Math.random().toString(36).substr(2, 9)
+    console.log(`TTS: [${effectId}] processTTSQueue useEffect triggered - queue length: ${ttsQueue.length}, isPlayingTTS: ${isPlayingTTS}`)
     processTTSQueue()
   }, [ttsQueue, isPlayingTTS])
 
@@ -692,7 +850,44 @@ export default function Home() {
     translationBufferRef.current = translationBuffer
   }, [translationBuffer])
 
-  // No timer refs needed
+  // Monitor for silence and flush translations after no tokens for a while
+  useEffect(() => {
+    const effectId = Date.now() + '_' + Math.random().toString(36).substr(2, 9)
+    console.log(`TTS: [${effectId}] Silence timeout useEffect - isTTSEnabled: ${isTTSEnabled}, isRecording: ${isRecording}, lastTokenTime: ${lastTokenTime}`)
+    if (!isTTSEnabled || !isRecording || lastTokenTime === 0) {
+      console.log(`TTS: [${effectId}] Silence timeout useEffect - early return`)
+      return
+    }
+    
+    // Clear any existing timeout
+    if (silenceTimeoutRef.current) {
+      console.log(`TTS: [${effectId}] Clearing existing silence timeout`)
+      clearTimeout(silenceTimeoutRef.current)
+    }
+    
+    console.log(`TTS: [${effectId}] Setting new silence timeout (2000ms)`)
+    // Set a new timeout to check for silence
+    silenceTimeoutRef.current = window.setTimeout(() => {
+      const timeoutId = Date.now() + '_' + Math.random().toString(36).substr(2, 9)
+      console.log(`TTS: [${timeoutId}] Silence timeout triggered from effect [${effectId}] - checking for accumulated translations`)
+      console.log(`TTS: [${timeoutId}] Translation buffer contents:`, translationBufferRef.current)
+      if (Object.keys(translationBufferRef.current).length > 0) {
+        console.log(`TTS: [${timeoutId}] Found accumulated translations, flushing to queue`)
+        flushAllTranslationsToQueue()
+      } else {
+        console.log(`TTS: [${timeoutId}] No accumulated translations to flush`)
+      }
+    }, 2000) // 2 seconds of silence
+    
+    // Cleanup on unmount
+    return () => {
+      console.log(`TTS: [${effectId}] Cleanup - clearing timeout`)
+      if (silenceTimeoutRef.current) {
+        clearTimeout(silenceTimeoutRef.current)
+        silenceTimeoutRef.current = null
+      }
+    }
+  }, [lastTokenTime, isTTSEnabled, isRecording])
 
   // Removed polling-based silence flush in favor of STT-driven silence timer
 
@@ -782,15 +977,6 @@ export default function Home() {
                 </button>
                
                 <div className="flex items-center space-x-2">
-                 <label className="flex items-center space-x-2 text-sm text-gray-600">
-                   <input
-                     type="checkbox"
-                     checked={isTTSEnabled}
-                     onChange={(e) => setIsTTSEnabled(e.target.checked)}
-                     className="rounded"
-                   />
-                   <span>TTS</span>
-                 </label>
                   <div className="flex items-center space-x-2 text-sm text-gray-600">
                     <label className="flex items-center space-x-1">
                       <span>End delay (s):</span>
@@ -828,11 +1014,15 @@ export default function Home() {
                          controls
                          src={`/api/session/download?sessionId=${sessionId}&format=mp3`}
                          className="ml-2"
+                         onLoadStart={() => console.log(`Audio loading started for session: ${sessionId}`)}
+                         onCanPlay={() => console.log(`Audio can play for session: ${sessionId}`)}
+                         onError={(e) => console.error(`Audio playback error for session ${sessionId}:`, e)}
                        />
                        <a
                          href={`/api/session/download?sessionId=${sessionId}&format=mp3`}
                          download={`session_${sessionId}.mp3`}
                          className="ml-2 text-xs text-indigo-600 underline"
+                         onClick={() => console.log(`Download link clicked for session: ${sessionId}`)}
                        >
                          Download MP3
                        </a>

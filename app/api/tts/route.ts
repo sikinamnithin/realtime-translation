@@ -39,15 +39,19 @@ export async function POST(req: NextRequest) {
     let resp = await callOpenAITTS(model)
     if (!resp.ok) {
       const firstErr = await resp.text().catch(() => '')
+      console.error(`TTS API error - Model: ${model}, Status: ${resp.status}, Error: ${firstErr}`)
       // Fallback to gpt-4o-mini-tts if tts-1 fails
       if (model !== 'gpt-4o-mini-tts') {
+        console.error(`Trying fallback model: gpt-4o-mini-tts`)
         const fallbackResp = await callOpenAITTS('gpt-4o-mini-tts')
         if (!fallbackResp.ok) {
           const fbText = await fallbackResp.text().catch(() => '')
+          console.error(`Fallback TTS API error - Status: ${fallbackResp.status}, Error: ${fbText}`)
           return new Response(`TTS upstream error: ${fallbackResp.status} ${fbText || firstErr}`, { status: 502 })
         }
         resp = fallbackResp
       } else {
+        console.error(`TTS API final error - Status: ${resp.status}, Error: ${firstErr}`)
         return new Response(`TTS upstream error: ${resp.status} ${firstErr}`, { status: 502 })
       }
     }
@@ -58,6 +62,7 @@ export async function POST(req: NextRequest) {
       headers: { 'Content-Type': contentType }
     })
   } catch (e: any) {
+    console.error(`TTS catch block error:`, e)
     return new Response(`TTS error: ${e?.message || 'unknown'}`, { status: 500 })
   }
 }

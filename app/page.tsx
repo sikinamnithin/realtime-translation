@@ -30,7 +30,7 @@ export default function Home() {
   const [sessionHasMp3, setSessionHasMp3] = useState<boolean>(false)
   const [translationMode, setTranslationMode] = useState<'one_way' | 'two_way'>('two_way')
   const [languageA, setLanguageA] = useState<string>('en')
-  const [languageB, setLanguageB] = useState<string>('es')
+  const [languageB, setLanguageB] = useState<string>('hi')
   const [sourceLanguages, setSourceLanguages] = useState<string>('en')
   const [targetLanguage, setTargetLanguage] = useState<string>('es')
   const [lastTokenTime, setLastTokenTime] = useState<number>(0)

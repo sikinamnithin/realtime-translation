@@ -268,10 +268,41 @@ export default function Home() {
                   let ttsLanguage = tokenLang
                   
                   if (translationMode === 'two_way') {
-                    // Original logic with enhanced debugging
-                    shouldQueue = tokenLang && tokenLang !== languageA
-                    ttsLanguage = tokenLang
-                    console.log(`TTS DECISION: tokenLang="${tokenLang}", languageA="${languageA}", languageB="${languageB}", shouldQueue=${shouldQueue}`)
+                    // New approach: Track what we've seen in this message batch
+                    // If we see both languages in the same batch, only queue the "other" language
+                    
+                    // Count tokens by language in this batch to determine what was originally spoken
+                    const tokensInBatch = (response.tokens || []).filter(t => t.is_final && t.text)
+                    const langCounts = tokensInBatch.reduce((acc: Record<string, number>, t: any) => {
+                      acc[t.language || 'unknown'] = (acc[t.language || 'unknown'] || 0) + 1
+                      return acc
+                    }, {})
+                    
+                    const hasEnglish = (langCounts['en'] || 0) > 0
+                    const hasHindi = (langCounts['hi'] || 0) > 0
+                    
+                    // If we have both languages, determine which one has more tokens (likely original speech)
+                    // and only queue the other language (translation)
+                    if (hasEnglish && hasHindi) {
+                      const englishCount = langCounts['en'] || 0
+                      const hindiCount = langCounts['hi'] || 0
+                      
+                      if (englishCount > hindiCount) {
+                        // More English tokens = English was spoken, queue Hindi TTS
+                        shouldQueue = tokenLang === 'hi'
+                        ttsLanguage = 'hi'
+                      } else {
+                        // More Hindi tokens = Hindi was spoken, queue English TTS  
+                        shouldQueue = tokenLang === 'en'
+                        ttsLanguage = 'en'
+                      }
+                    } else {
+                      // Only one language present, use original logic
+                      shouldQueue = tokenLang && tokenLang !== languageA
+                      ttsLanguage = tokenLang
+                    }
+                    
+                    console.log(`TTS DECISION: tokenLang="${tokenLang}", langCounts=${JSON.stringify(langCounts)}, shouldQueue=${shouldQueue}, ttsLanguage=${ttsLanguage}`)
                   } else {
                     // In one-way mode, only queue if the detected language matches target language  
                     shouldQueue = tokenLang && tokenLang === targetLanguage

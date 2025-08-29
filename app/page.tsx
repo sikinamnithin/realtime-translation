@@ -268,24 +268,15 @@ export default function Home() {
                   let ttsLanguage = tokenLang
                   
                   if (translationMode === 'two_way') {
-                    // Check if we have both languages in this batch - if so, only queue minority language
-                    const allTokensInBatch = (response.tokens || []).filter(t => t.is_final && t.text)
-                    const langATokens = allTokensInBatch.filter(t => t.language === languageA).length
-                    const langBTokens = allTokensInBatch.filter(t => t.language === languageB).length
-                    
-                    // Only queue if we have both languages (translation scenario)
-                    if (langATokens > 0 && langBTokens > 0) {
-                      // Queue the language with fewer tokens (likely the translation)
-                      if (langATokens < langBTokens && tokenLang === languageA) {
-                        shouldQueue = true
-                        ttsLanguage = languageA
-                      } else if (langBTokens < langATokens && tokenLang === languageB) {
-                        shouldQueue = true
-                        ttsLanguage = languageB
-                      }
+                    // Simple logic: if detected language is A -> produce B TTS, if detected language is B -> produce A TTS
+                    if (tokenLang === languageA) {
+                      shouldQueue = true
+                      ttsLanguage = languageB  // Detected A -> TTS in B
+                    } else if (tokenLang === languageB) {
+                      shouldQueue = true  
+                      ttsLanguage = languageA  // Detected B -> TTS in A
                     }
-                    
-                    console.log(`TTS DECISION: tokenLang="${tokenLang}", langATokens=${langATokens}, langBTokens=${langBTokens}, shouldQueue=${shouldQueue}, ttsLanguage=${ttsLanguage}`)
+                    console.log(`TTS DECISION: tokenLang="${tokenLang}", shouldQueue=${shouldQueue}, ttsLanguage=${ttsLanguage}`)
                   } else {
                     // In one-way mode, only queue if the detected language matches target language  
                     shouldQueue = tokenLang && tokenLang === targetLanguage
